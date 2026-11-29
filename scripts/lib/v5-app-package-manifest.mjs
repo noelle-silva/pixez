@@ -1,16 +1,13 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { isReservedNameExempted, parseReservedNameExemptions } from '../../.fast-window-dev-protocol/fast-window-dev-tool.mjs'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 
 export const rootDir = path.resolve(__dirname, '..', '..')
-const protocolDirName = '.fast-window-dev-protocol'
-const protocolDir = path.join(rootDir, protocolDirName)
 export const V5_APP_MANIFEST_FILE = 'fw-app.json'
-export const V5_APP_MANIFEST_PATH = path.join(protocolDir, V5_APP_MANIFEST_FILE)
+export const V5_APP_MANIFEST_PATH = path.join(rootDir, V5_APP_MANIFEST_FILE)
 export const V5_APP_BUILD_CONFIG_FILE = 'fw-app.build.json'
 export const DEFAULT_V5_APP_PROFILE = 'release'
 export const V5_APP_PROFILE_IDS = ['release', 'dev']
@@ -36,6 +33,37 @@ export function normalizeRel(raw, field) {
   const parts = rel.split('/')
   if (parts.some(part => !part || part === '.' || part === '..')) throw new Error(`${field} 不安全: ${rel}`)
   return rel
+}
+
+// 保留目录名豁免声明：应用协议清单点名允许的保留目录名与理由。
+// 格式与解析规则由应用侧打包库承载，供中央成品校验共用同一份规则。
+export function parseReservedNameExemptions(value, label = 'reservedNameExemptions') {
+  if (value === undefined || value === null) return []
+  if (!Array.isArray(value)) throw new Error(`${label} 必须是数组`)
+  const seen = new Set()
+  return value.map((item, index) => {
+    const where = `${label}[${index}]`
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) {
+      throw new Error(`${where} 必须是对象`)
+    }
+    for (const key of Object.keys(item)) {
+      if (key !== 'name' && key !== 'reason') throw new Error(`${where} 不支持的字段 ${key}`)
+    }
+    const name = String(item.name ?? '').trim()
+    const reason = String(item.reason ?? '').trim()
+    if (name === '') throw new Error(`${where}.name 不能为空`)
+    if (reason === '') throw new Error(`${where}.reason 不能为空`)
+    if (name === '.' || name === '..' || name.includes('/') || name.includes('\\')) {
+      throw new Error(`${where}.name 必须是单个目录名: ${name}`)
+    }
+    if (seen.has(name)) throw new Error(`${where}.name 重复: ${name}`)
+    seen.add(name)
+    return { name, reason }
+  })
+}
+
+export function isReservedNameExempted(exemptions, name) {
+  return Array.isArray(exemptions) && exemptions.some(item => item?.name === name)
 }
 
 function pathStartsWithReservedStageEntry(rel) {

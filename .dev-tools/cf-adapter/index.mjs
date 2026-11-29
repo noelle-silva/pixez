@@ -613,7 +613,7 @@ async function cmdBuild() {
   await fsp.mkdir(buildDir, { recursive: true })
   await fsp.rm(stageDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
 
-  const manifest = JSON.parse(fs.readFileSync(path.join(worktree, '.fast-window-dev-protocol', 'fw-app.json'), 'utf8'))
+  const manifest = JSON.parse(fs.readFileSync(path.join(worktree, 'fw-app.json'), 'utf8'))
   const exeName = String(manifest?.package?.windowsExecutable || '').trim()
   if (!exeName) throw new Error('fw-app.json 缺少 package.windowsExecutable')
 
@@ -706,7 +706,7 @@ async function cmdTest() {
   const depsStore = requireEnv('EUCLI_CF_DEPS_STORE')
   const env = flutterEnv(depsStore, buildDir)
 
-  const manifest = JSON.parse(fs.readFileSync(path.join(worktree, '.fast-window-dev-protocol', 'fw-app.json'), 'utf8'))
+  const manifest = JSON.parse(fs.readFileSync(path.join(worktree, 'fw-app.json'), 'utf8'))
   const exeName = String(manifest?.package?.windowsExecutable || '').trim()
   const exePath = path.join(buildDir, 'stage', 'package', exeName)
   if (!exeName || !fs.existsSync(exePath)) {
@@ -771,8 +771,8 @@ async function cmdPackage() {
       throw new Error(`release 装配产物缺少入口程序: ${path.join(packageDir, exeName)}`)
     }
 
-    const toolUrl = pathToFileURL(path.join(worktree, '.fast-window-dev-protocol', 'fast-window-dev-tool.mjs')).href
-    const { packZipDirectory } = await import(toolUrl)
+    const zipLibUrl = pathToFileURL(path.join(worktree, 'scripts', 'lib', 'v5-app-zip.mjs')).href
+    const { packZipDirectory } = await import(zipLibUrl)
 
     await fsp.mkdir(releaseOutDir, { recursive: true })
     const zipName = `${appId}-${version}-windows.zip`

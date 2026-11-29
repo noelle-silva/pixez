@@ -6,6 +6,7 @@ import process from 'node:process'
 import { spawn } from 'node:child_process'
 import {
   DEFAULT_V5_APP_PROFILE,
+  isReservedNameExempted,
   isV5AppProfile,
   isSafeId,
   loadAppConfig,
@@ -14,7 +15,7 @@ import {
   readJson,
   rootDir,
 } from './v5-app-package-manifest.mjs'
-import { isReservedNameExempted, packZipDirectory } from '../../.fast-window-dev-protocol/fast-window-dev-tool.mjs'
+import { packZipDirectory } from './v5-app-zip.mjs'
 
 export { DEFAULT_V5_APP_PROFILE, isSafeId, loadAppConfig, normalizeRel, parseSemverStrict, readJson, rootDir }
 
