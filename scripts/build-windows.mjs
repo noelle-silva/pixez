@@ -78,7 +78,7 @@ async function main() {
   const opts = parseArgs(scriptArgs(process.argv))
   const outDir = path.join(rootDir, 'build', 'windows', 'x64', 'runner', OUTPUT_DIR_BY_PROFILE[opts.profile])
   // 入口程序名以应用清单为唯一事实源，构建脚本不另行硬编码。
-  const manifest = await readJson(path.join(rootDir, '.fast-window-dev-protocol', 'fw-app.json'))
+  const manifest = await readJson(path.join(rootDir, 'fw-app.json'))
   const executableName = String(manifest?.package?.windowsExecutable ?? '').trim()
   if (!executableName) throw new Error('fw-app.json 缺少 package.windowsExecutable')
 
