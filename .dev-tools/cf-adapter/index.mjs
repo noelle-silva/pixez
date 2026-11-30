@@ -427,6 +427,18 @@ function readFlutterSeedMeta(depsStore) {
   try { return JSON.parse(fs.readFileSync(metaPath, 'utf8')) } catch { return null }
 }
 
+// 读取种子构建区 CMakeCache.txt 记录的源码归属盘符，用于判定跨盘符复用是否安全。
+function readSeedCMakeDrive(seedBuildDir) {
+  const cachePath = path.join(seedBuildDir, 'windows', 'x64', 'CMakeCache.txt')
+  if (!fs.existsSync(cachePath)) return ''
+  try {
+    const homeDirMatch = fs.readFileSync(cachePath, 'utf8').match(/^CMAKE_HOME_DIRECTORY:INTERNAL=([A-Za-z]):/m)
+    return homeDirMatch ? `${homeDirMatch[1].toUpperCase()}:` : ''
+  } catch {
+    return ''
+  }
+}
+
 async function restoreSeedIntoBranch(worktree, depsStore, flutterBuildDir) {
   const seedBuild = path.join(depsStore, 'seed-flutter-build-dev')
   const seedEph = path.join(depsStore, 'seed-flutter-ephemeral-dev')
@@ -441,7 +453,7 @@ async function restoreSeedIntoBranch(worktree, depsStore, flutterBuildDir) {
   }
 }
 
-async function snapshotFlutterDevSeed(worktree, depsStore, flutterBuildDir, buildGraphFp) {
+async function snapshotFlutterDevSeed(worktree, depsStore, flutterBuildDir, buildGraphFp, canonicalDrive) {
   const seedBuild = path.join(depsStore, 'seed-flutter-build-dev')
   const seedEph = path.join(depsStore, 'seed-flutter-ephemeral-dev')
   const seedDartTool = path.join(depsStore, 'seed-flutter-dart-tool-dev')
@@ -473,6 +485,7 @@ async function snapshotFlutterDevSeed(worktree, depsStore, flutterBuildDir, buil
       JSON.stringify({
         version: 'flutter-dev-seed-v1',
         buildGraphFingerprint: buildGraphFp,
+        canonicalDrive,
         windowsSourceHashes: computeWindowsSourceHashes(worktree),
         updatedAt: new Date().toISOString(),
       }, null, 2) + '\n',
@@ -484,6 +497,7 @@ async function snapshotFlutterDevSeed(worktree, depsStore, flutterBuildDir, buil
   }
 }
 
+// 在首选可用虚拟盘符下执行构建动作：回调拿到短路径根目录与实际分配盘符（如 `Z:`）。
 async function withCanonicalBuildEnv(worktree, buildDir, flutterBuildDir, fn) {
   await fsp.mkdir(flutterBuildDir, { recursive: true })
   const buildLink = path.join(worktree, 'build')
@@ -495,7 +509,7 @@ async function withCanonicalBuildEnv(worktree, buildDir, flutterBuildDir, fn) {
   if (process.platform !== 'win32') {
     fs.symlinkSync(flutterBuildDir, buildLink, 'dir')
     try {
-      return await fn(worktree, false)
+      return await fn(worktree, '')
     } finally {
       await unlinkIfJunction(buildLink)
     }
@@ -522,7 +536,7 @@ async function withCanonicalBuildEnv(worktree, buildDir, flutterBuildDir, fn) {
 
   const shortRoot = drive ? path.join(`${drive}\\`, 'app') : worktree
   try {
-    return await fn(shortRoot, drive === 'Z:')
+    return await fn(shortRoot, drive)
   } finally {
     if (drive) {
       try { execFileSync('subst', [drive, '/D'], { stdio: 'ignore' }) } catch {}
@@ -620,19 +634,30 @@ async function cmdBuild() {
   const curFp = computeBuildGraphFingerprint(worktree)
   const seedMeta = readFlutterSeedMeta(depsStore)
   const seedBuildDir = path.join(depsStore, 'seed-flutter-build-dev')
+  const seedDrive = readSeedCMakeDrive(seedBuildDir)
   const seedValid = Boolean(seedMeta && seedMeta.version === 'flutter-dev-seed-v1' && seedMeta.buildGraphFingerprint === curFp && fs.existsSync(path.join(seedBuildDir, 'windows', 'x64', 'CMakeCache.txt')))
 
-  // Clone dev seed into empty branch flutter-build
   const branchAlreadyBuilt = fs.existsSync(path.join(flutterBuildDir, 'windows', 'x64', 'CMakeCache.txt'))
-  let usedSeed = false
-  if (!branchAlreadyBuilt && seedValid) {
-    await restoreSeedIntoBranch(worktree, depsStore, flutterBuildDir)
-    usedSeed = true
+  if (!branchAlreadyBuilt) {
+    await fsp.rm(flutterBuildDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
   }
 
   const snap = snapshotGeneratedFiles(worktree)
   try {
-    await withCanonicalBuildEnv(worktree, buildDir, flutterBuildDir, async (shortRoot, isCanonicalZ) => {
+    await withCanonicalBuildEnv(worktree, buildDir, flutterBuildDir, async (shortRoot, drive) => {
+      const isCanonicalZ = drive === 'Z:'
+      // 种子 CMakeCache.txt 记录的是生成时的源码盘符，跨盘符复用必然触发 CMAKE_HOME_DIRECTORY 冲突。
+      const seedDriveMatches = !seedDrive || seedDrive === String(drive).toUpperCase()
+      let usedSeed = false
+      if (!branchAlreadyBuilt && seedValid) {
+        if (seedDriveMatches) {
+          await restoreSeedIntoBranch(worktree, depsStore, flutterBuildDir)
+          usedSeed = true
+        } else {
+          process.stderr.write(`[cf-adapter] 跳过复用 Flutter 种子：种子盘符 ${seedDrive} 与当前盘符 ${drive || '(未分配)'} 不一致，改走当前盘符干净构建\n`)
+        }
+      }
+
       const canFastPath = Boolean(
         process.platform === 'win32' &&
         isCanonicalZ &&
@@ -682,8 +707,9 @@ async function cmdBuild() {
           [stageScript, '--profile', VERIFY_PROFILE, '--stage-dir', stageDir],
           { cwd: shortRoot, env: runEnv },
         )
-        if (isCanonicalZ && !seedValid && !usedSeed) {
-          await snapshotFlutterDevSeed(worktree, depsStore, flutterBuildDir, curFp)
+        // 共享种子只记录首选盘符 Z: 的构建事实：回落盘符构建不得回写污染，盘符不符时下次 Z: 构建自动修复种子。
+        if (isCanonicalZ && (!seedValid || seedDrive !== drive) && !usedSeed) {
+          await snapshotFlutterDevSeed(worktree, depsStore, flutterBuildDir, curFp, drive)
           await snapshotPubLockCache(worktree, depsStore)
         }
       }
